@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write # to publish the APK as a release
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,3 +31,19 @@ jobs:
         with:
           name: animationmaker-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      # Releases give a direct .apk download link (artifacts are always zipped).
+      # One pre-release per branch, replaced on every push.
+      - name: Publish APK as release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_REF_NAME//\//-}"
+          cp app/build/outputs/apk/debug/app-debug.apk animationmaker.apk
+          gh release delete "$tag" --cleanup-tag --yes || true
+          gh release create "$tag" animationmaker.apk \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Build from $GITHUB_REF_NAME" \
+            --notes "Debug build of $GITHUB_SHA"
