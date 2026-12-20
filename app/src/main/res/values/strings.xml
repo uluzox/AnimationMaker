@@ -1,9 +1,15 @@
 <resources>
     <string name="app_name">Animation Maker</string>
     <string name="add_images">Add images</string>
+    <string name="add_folder">Add folder</string>
+    <string name="add_music">Add music</string>
+    <string name="no_music">No music</string>
+    <string name="remove_music">Remove music</string>
+    <string name="adding_music">Adding music…</string>
+    <string name="no_images_in_folder">No images found in this folder</string>
     <string name="export_video">Export video</string>
     <string name="fps_label">Speed: %1$d fps</string>
-    <string name="empty_hint">Tap \"Add images\" to pick photos from your gallery.\nDrag the handle to reorder them.</string>
+    <string name="empty_hint">Tap \"Add images\" to pick photos from your gallery,\nor \"Add folder\" to add all images of a folder.\nDrag the handle to reorder them.</string>
     <string name="remove_image">Remove image</string>
     <string name="drag_handle">Drag to reorder</string>
     <string name="exporting">Exporting video…</string>

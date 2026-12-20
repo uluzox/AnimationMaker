@@ -8,7 +8,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.view.View
 import android.widget.SeekBar
 import android.widget.Toast
@@ -33,10 +35,21 @@ class MainActivity : AppCompatActivity() {
     private var fps = 12
     private val nextId = AtomicLong(0)
     private var isExporting = false
+    private var musicUri: Uri? = null
 
     private val pickImages =
         registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
             if (uris.isNotEmpty()) addFrames(uris)
+        }
+
+    private val pickFolder =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+            if (treeUri != null) addFolder(treeUri)
+        }
+
+    private val pickMusic =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) setMusic(uri)
         }
 
     private var pendingExportPermissionRequest = false
@@ -74,8 +87,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.buttonAddFolder.setOnClickListener {
+            try {
+                pickFolder.launch(null)
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(
+                    this,
+                    "No folder picker is available on this device",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        binding.buttonAddMusic.setOnClickListener {
+            try {
+                pickMusic.launch(arrayOf("audio/*"))
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(
+                    this,
+                    "No file picker is available on this device",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        binding.buttonRemoveMusic.setOnClickListener { setMusic(null) }
+
         binding.buttonExport.setOnClickListener { onExportClicked() }
 
+        setMusic(null)
         updateEmptyState()
     }
 
@@ -116,6 +155,83 @@ class MainActivity : AppCompatActivity() {
         updateEmptyState()
     }
 
+    /** Adds all images directly inside the picked folder, sorted by file name. */
+    private fun addFolder(treeUri: Uri) {
+        Thread {
+            val images = try {
+                listImagesInFolder(treeUri)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (images.isEmpty()) {
+                    Toast.makeText(this, R.string.no_images_in_folder, Toast.LENGTH_SHORT).show()
+                } else {
+                    addFrames(images)
+                }
+            }
+        }.start()
+    }
+
+    private fun listImagesInFolder(treeUri: Uri): List<Uri> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        val found = mutableListOf<Pair<String, Uri>>()
+        contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val mime = c.getString(2) ?: continue
+                if (!mime.startsWith("image/")) continue
+                val name = c.getString(1) ?: ""
+                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0))
+                found += name to uri
+            }
+        }
+        return found.sortedWith { a, b -> naturalCompare(a.first, b.first) }.map { it.second }
+    }
+
+    /** Compares names so that embedded numbers sort numerically ("img2" < "img10"). */
+    private fun naturalCompare(a: String, b: String): Int {
+        val chunk = Regex("\\d+|\\D+")
+        val ca = chunk.findAll(a).map { it.value }.toList()
+        val cb = chunk.findAll(b).map { it.value }.toList()
+        for (i in 0 until minOf(ca.size, cb.size)) {
+            val x = ca[i]
+            val y = cb[i]
+            val cmp = if (x[0].isDigit() && y[0].isDigit()) {
+                val nx = x.trimStart('0')
+                val ny = y.trimStart('0')
+                if (nx.length != ny.length) nx.length - ny.length else nx.compareTo(ny)
+            } else {
+                x.compareTo(y, ignoreCase = true)
+            }
+            if (cmp != 0) return cmp
+        }
+        return ca.size - cb.size
+    }
+
+    private fun setMusic(uri: Uri?) {
+        musicUri = uri
+        if (uri == null) {
+            binding.textMusic.text = getString(R.string.no_music)
+            binding.buttonRemoveMusic.visibility = View.GONE
+        } else {
+            binding.textMusic.text = displayName(uri)
+            binding.buttonRemoveMusic.visibility = View.VISIBLE
+        }
+    }
+
+    private fun displayName(uri: Uri): String =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            ?: uri.lastPathSegment
+            ?: ""
+
     private fun updateEmptyState() {
         val hasItems = adapter.itemCount > 0
         binding.recyclerFrames.visibility = if (hasItems) View.VISIBLE else View.GONE
@@ -141,6 +257,7 @@ class MainActivity : AppCompatActivity() {
     private fun startExport() {
         val frames = adapter.currentItems()
         val fpsAtExport = fps
+        val musicAtExport = musicUri
 
         isExporting = true
         setExportUiEnabled(false)
@@ -152,7 +269,7 @@ class MainActivity : AppCompatActivity() {
 
         Thread {
             try {
-                exportVideo(frames, fpsAtExport) { done ->
+                exportVideo(frames, fpsAtExport, musicAtExport) { done ->
                     runOnUiThread { binding.progressExport.progress = done }
                 }
                 runOnUiThread {
@@ -181,10 +298,21 @@ class MainActivity : AppCompatActivity() {
     private fun setExportUiEnabled(enabled: Boolean) {
         binding.buttonExport.isEnabled = enabled
         binding.buttonAddImages.isEnabled = enabled
+        binding.buttonAddFolder.isEnabled = enabled
+        binding.buttonAddMusic.isEnabled = enabled
+        binding.buttonRemoveMusic.isEnabled = enabled
     }
 
-    /** Runs on a background thread. Decodes each image, encodes to mp4, saves via MediaStore. */
-    private fun exportVideo(frames: List<FrameItem>, fps: Int, onProgress: (Int) -> Unit) {
+    /**
+     * Runs on a background thread. Decodes each image, encodes to mp4, adds [music]
+     * (cut to the video's length) if set, saves via MediaStore.
+     */
+    private fun exportVideo(
+        frames: List<FrameItem>,
+        fps: Int,
+        music: Uri?,
+        onProgress: (Int) -> Unit
+    ) {
         // Target resolution: capped so encoding stays fast and memory-light,
         // based on the first frame's aspect ratio.
         val (firstW, firstH) = BitmapUtils.readDimensions(this, frames[0].uri)
@@ -211,8 +339,25 @@ class MainActivity : AppCompatActivity() {
             encoder.finish()
         }
 
-        saveToMovies(tempFile)
-        tempFile.delete()
+        if (music == null) {
+            saveToMovies(tempFile)
+            tempFile.delete()
+            return
+        }
+
+        runOnUiThread { binding.textStatus.text = getString(R.string.adding_music) }
+        val audioFile = File(cacheDir, "music_${System.currentTimeMillis()}.m4a")
+        val withMusicFile = File(cacheDir, "export_music_${System.currentTimeMillis()}.mp4")
+        try {
+            val videoDurationUs = frames.size * 1_000_000L / fps
+            AudioUtils.transcodeToAac(this, music, audioFile, videoDurationUs)
+            AudioUtils.mux(tempFile, audioFile, withMusicFile)
+            saveToMovies(withMusicFile)
+        } finally {
+            tempFile.delete()
+            audioFile.delete()
+            withMusicFile.delete()
+        }
     }
 
     private fun saveToMovies(sourceFile: File) {
