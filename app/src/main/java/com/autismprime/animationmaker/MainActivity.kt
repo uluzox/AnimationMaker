@@ -349,7 +349,7 @@ class MainActivity : AppCompatActivity() {
         val audioFile = File(cacheDir, "music_${System.currentTimeMillis()}.m4a")
         val withMusicFile = File(cacheDir, "export_music_${System.currentTimeMillis()}.mp4")
         try {
-            val videoDurationUs = frames.size * 1_000_000L / fps
+            val videoDurationUs = AudioUtils.videoDurationUs(tempFile, fps)
             AudioUtils.transcodeToAac(this, music, audioFile, videoDurationUs)
             AudioUtils.mux(tempFile, audioFile, withMusicFile)
             saveToMovies(withMusicFile)

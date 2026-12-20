@@ -195,6 +195,28 @@ object AudioUtils {
         }
     }
 
+    /**
+     * Real length of the single-track video in [file]. Frame timestamps come from the
+     * wall clock, so frames that take long to decode make it longer than frames / fps.
+     */
+    fun videoDurationUs(file: File, fps: Int): Long {
+        val ex = MediaExtractor()
+        try {
+            ex.setDataSource(file.absolutePath)
+            ex.selectTrack(0)
+            val first = ex.sampleTime
+            var last = first
+            while (ex.sampleTime >= 0) {
+                last = maxOf(last, ex.sampleTime)
+                ex.advance()
+            }
+            // The last frame is still shown for one frame duration.
+            return last - first + 1_000_000L / fps
+        } finally {
+            ex.release()
+        }
+    }
+
     /** Combines the single video track of [video] and the single audio track of [audio]. */
     fun mux(video: File, audio: File, output: File) {
         val v = MediaExtractor().apply { setDataSource(video.absolutePath); selectTrack(0) }
